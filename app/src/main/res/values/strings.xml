@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Glyph Lab</string>
+    <string name="channel_name">Glyph Lab</string>
+    <string name="notif_ready">Ready</string>
+    <string name="idle">Idle</string>
+    <string name="device_ok">%1$s · %2$d Glyph lights</string>
+    <string name="device_unknown">Unknown device</string>
+    <string name="glyph_off">Glyph Interface is off. Turn it on in Quick Settings.</string>
+    <string name="preview">Try it</string>
+    <string name="battery">Allow background use</string>
+</resources>

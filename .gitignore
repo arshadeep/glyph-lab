@@ -1,0 +1,13 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# Nothing's Glyph SDK: downloaded by the build, not redistributed here
+app/libs/*.aar
+
+# signing secrets (keep your own backup!)
+keystore/
+keystore.properties
+*.jks

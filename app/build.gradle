@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Release signing: keystore.properties (not in git) points at keystore/glyphlab-release.jks.
+// Back both up: without them you can't update the installed app, only reinstall it.
+def signing = new Properties()
+def signingFile = rootProject.file('keystore.properties')
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'dev.glyphlab'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.glyphlab'
+        minSdk 34          // Glyph SDK needs Android 14+
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        release {
+            if (signing['storeFile']) {
+                storeFile rootProject.file(signing['storeFile'])
+                storePassword signing['storePassword']
+                keyAlias signing['keyAlias']
+                keyPassword signing['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Nothing's official Glyph SDK. It isn't stored in this repo: the first build downloads it
+// from Nothing's own repository, github.com/Nothing-Developer-Programme/Glyph-Developer-Kit.
+def glyphSdk = file('libs/glyph-matrix-sdk-2.0.aar')
+if (!glyphSdk.exists()) {
+    glyphSdk.parentFile.mkdirs()
+    logger.lifecycle('Downloading Nothing Glyph SDK...')
+    new URL('https://github.com/Nothing-Developer-Programme/Glyph-Developer-Kit/raw/main/sdk/glyph-matrix-sdk-2.0.aar')
+            .withInputStream { input -> glyphSdk.withOutputStream { it << input } }
+}
+
+dependencies {
+    implementation files('libs/glyph-matrix-sdk-2.0.aar')
+}
