@@ -87,14 +87,17 @@ final class AudioAnalyzer {
 
     /**
      * Loudness against the song's own recent range. Modern music is heavily compressed: a whole
-     * song often moves only ~5 dB. So the bottom and top of the bar are the quiet and loud ends
-     * (10th and 90th percentile) of the last ~10 s, and the bar spans that, never dropping below
-     * about one light while music plays (a dark bar mid-song looks broken).
+     * song often moves only ~5 dB and spends most of its time near the loud end, so a straight
+     * dB scale pins the bar at the top. Instead the bar shows where this frame ranks among the
+     * last ~10 s: every height gets used, and the full bar is kept for the loudest few percent
+     * (peaks, drops). It never drops below about one light while music plays (a dark bar
+     * mid-song looks broken).
      */
     private static final class Energy {
         private static final int WINDOW = 200;      // ~10 s of frames at 20 per second
         private static final float FLOOR = 0.18f;    // quietest part of a song: about one light
         private static final float MIN_RANGE_DB = 4f; // steady sound mustn't get stretched
+        private static final double TOP_CURVE = 1.6;  // >1 makes the top rarer: full bar ~5% of the time
         private final float[] ring = new float[WINDOW];
         private final float[] sorted = new float[WINDOW];
         private int count, next;
@@ -113,9 +116,26 @@ final class AudioAnalyzer {
             java.util.Arrays.sort(sorted, 0, count);
             float lo = sorted[(int) (0.10f * (count - 1))];
             float hi = sorted[(int) (0.90f * (count - 1))];
+
+            // Rank of this frame among recent ones, 0..1.
+            int below = 0, same = 0;
+            for (int i = 0; i < count; i++) {
+                if (sorted[i] < db) below++;
+                else if (sorted[i] == db) same++;
+                else break;
+            }
+            float rank = count > 1 ? (below + 0.5f * same - 0.5f) / (count - 1) : 0.5f;
+            rank = Math.max(0f, Math.min(1f, rank));
+
+            // Nearly steady sound (a drone, a test tone): ranking would blow tiny wobbles up into
+            // big jumps, so lean on a plain dB scale there instead.
             float range = Math.max(MIN_RANGE_DB, hi - lo);
-            lo = Math.min(lo, (hi + lo) / 2f - range / 2f);
-            instant = FLOOR + (1f - FLOOR) * Math.max(0f, Math.min(1f, (db - lo) / range));
+            float mid = (hi + lo) / 2f;
+            float linear = Math.max(0f, Math.min(1f, (db - (mid - range / 2f)) / range));
+            float trust = Math.min(1f, (hi - lo) / MIN_RANGE_DB);
+            float x = trust * rank + (1f - trust) * linear;
+
+            instant = FLOOR + (1f - FLOOR) * (float) Math.pow(x, TOP_CURVE);
             smooth += 0.15f * (instant - smooth);
             return smooth;
         }

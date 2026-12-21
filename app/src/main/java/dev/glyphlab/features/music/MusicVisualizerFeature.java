@@ -391,14 +391,16 @@ public class MusicVisualizerFeature extends GlyphFeature {
         // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
         // bar doesn't dip and jump back (that was the stutter). Rises fast, settles a bit slower.
         if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
-        float target = Math.min(1f, Math.max(heldNow + 0.12f * kick, 0.5f * feel));
+        float target = Math.min(1f, Math.max(heldNow + 0.08f * kick, 0.4f * feel));
         if (target > barLevel) {
             barLevel += 0.55f * (target - barLevel);                     // quick, not a hard jump
             fallSpeed = 0;
         } else {
             // Winamp-style gravity: starts falling slowly and speeds up. Energy = heavier gravity.
-            float g = (0.0025f + 0.0003f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
-            fallSpeed = Math.min(0.08f, fallSpeed + g);
+            // Heavy enough that the bar drops between beats (~0.3 s for half the bar at Energy 7)
+            // instead of being caught near the top by the next one.
+            float g = (0.005f + 0.0007f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
+            fallSpeed = Math.min(0.12f, fallSpeed + g);
             barLevel = Math.max(target, barLevel - fallSpeed);
         }
 
