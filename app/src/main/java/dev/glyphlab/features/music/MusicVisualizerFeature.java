@@ -2,46 +2,65 @@ package dev.glyphlab.features.music;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
-import android.media.AudioManager;
 import android.media.audiofx.Visualizer;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import dev.glyphlab.core.GlyphFeature;
 import dev.glyphlab.core.GlyphLights;
 import dev.glyphlab.core.Setting;
 
 /**
- * While music plays (any app), the lights dance to it.
+ * While a music app (Spotify, YouTube Music, ...) plays, the lights dance to it.
+ * Videos, reels and games don't count: we watch the music apps' players, not the speaker.
  *
  * <p>Uses Android's Visualizer on the phone's mixed audio output (session 0). Android
  * treats that as audio capture, so it needs the microphone permission, but it only reads
  * what the phone plays; it doesn't listen to the room.
  *
- * <p>Audio arrives ~20 times a second; a separate 40 fps loop draws, so lights fall off
+ * <p>Audio arrives ~20 times a second; a separate 30 fps loop draws, so lights fall off
  * smoothly between audio frames.
  */
 public class MusicVisualizerFeature extends GlyphFeature {
 
     private static final String TAG = "GlyphLab";
-    private static final long POLL_MS = 1000;        // how often we check whether music plays
-    private static final long STOP_AFTER_MS = 2500;  // keep going through short gaps
-    private static final long FRAME_MS = 25;         // 40 fps drawing
+    private static final long STOP_AFTER_MS = 2500;  // keep going through gaps between songs
+    private static final long FRAME_MS = 33;         // 30 fps drawing: smooth on LEDs, less CPU
 
-    private static final int STYLE_VIBE = 0;
-    private static final int STYLE_SPECTRUM = 1;
-    private static final int STYLE_RIPPLE = 2;
-    private static final int STYLE_BAR = 3;
+    /** Apps whose playback lights the Glyphs. Anything else (reels, YouTube videos) is ignored. */
+    private static final Set<String> MUSIC_APPS = new HashSet<>(Arrays.asList(
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "com.apple.android.music",
+            "com.amazon.mp3",
+            "deezer.android.app",
+            "com.aspiro.tidal",
+            "com.soundcloud.android",
+            "com.pandora.android",
+            "com.jio.media.jiobeats",          // JioSaavn
+            "com.gaana",
+            "com.bsbportal.music",             // Wynk
+            "com.maxmpz.audioplayer",          // Poweramp
+            "in.krosbits.musicolet",
+            "com.nothing.music"));
 
-    private AudioManager audio;
+    private MediaSessionManager sessions;
+    private final Map<MediaController, MediaController.Callback> watched = new HashMap<>();
+    private boolean watching;
     private Visualizer visualizer;
     private final AudioAnalyzer analyzer = new AudioAnalyzer();
     private GlyphLights lights;
-    private long lastHeardMusic;
     private boolean failed;
 
     // What the audio said since the last drawn frame
@@ -51,8 +70,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private float pendingKick;
     private float pendingEnergy;
     private float pendingNow;           // loudest unsmoothed frame since the last draw
-    private float peak;                 // Bar style: peak dot
-    private int peakHold;
     private float feel;                 // song loudness, eased
     private final Visualizer.MeasurementPeakRms rms = new Visualizer.MeasurementPeakRms();
 
@@ -64,7 +81,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
     // What's on screen, decaying between audio frames
     private float[] shown = new float[0];
-    private float[] wave = new float[0];
     private float barLevel;
     private float kick;
 
@@ -76,7 +92,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
     @Override public String title() { return "Music"; }
 
     @Override public String description() {
-        return "Moves with whatever's playing. Reads your phone's audio, never the room.";
+        return "Moves with Spotify, YouTube Music and other music apps. Videos and reels stay dark. Reads your phone's audio, never the room.";
     }
 
     @Override public int priority() { return 20; }
@@ -92,8 +108,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
     @Override
     public List<Setting> settings() {
         return Arrays.asList(
-                Setting.choice("style", "Style", STYLE_VIBE, "Vibe", "Spectrum", "Ripple", "Bar"),
-                Setting.toggle("bass_bottom", "Bass at bottom", true),
+                Setting.toggle("bass_bottom", "Fill from bottom", true),
                 Setting.slider("sensitivity", "Energy", 1, 10, 7),
                 Setting.slider("brightness", "Brightness", 10, 100, 100, "%"),
                 // Bluetooth earbuds play sound late; delaying the lights puts them back in time.
@@ -104,14 +119,15 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
     @Override
     protected void onStart() {
-        audio = context().getSystemService(AudioManager.class);
+        sessions = context().getSystemService(MediaSessionManager.class);
         failed = false;
-        poll.run();
+        startWatching();
     }
 
     @Override
     protected void onStop() {
-        handler().removeCallbacks(poll);
+        stopWatching();
+        handler().removeCallbacks(stopLater);
         stopVisualizer();
         releaseLights();
         setStatus(null);
@@ -121,19 +137,81 @@ public class MusicVisualizerFeature extends GlyphFeature {
     protected void onSettingsChanged() {
         failed = false;           // let the user retry after fixing a permission
         analyzer.reset();
+        if (!watching) startWatching();   // maybe notification access was just given
+        else update();
     }
 
-    private final Runnable poll = new Runnable() {
-        @Override
-        public void run() {
-            long now = SystemClock.uptimeMillis();
-            if (audio.isMusicActive()) lastHeardMusic = now;
-            boolean playing = lastHeardMusic != 0 && now - lastHeardMusic < STOP_AFTER_MS;
-            if (playing && !failed) requestLights();
-            else releaseLights();
-            handler().postDelayed(this, POLL_MS);
+    /** Android tells us when players appear, start, pause and go away: no polling. */
+    private void startWatching() {
+        if (!MediaListener.hasAccess(context())) {
+            setStatus("Allow notification access for music");
+            return;
         }
-    };
+        try {
+            sessions.addOnActiveSessionsChangedListener(sessionsChanged,
+                    MediaListener.component(context()), handler());
+            watching = true;
+            setStatus(null);
+            watch(sessions.getActiveSessions(MediaListener.component(context())));
+        } catch (SecurityException e) {
+            Log.w(TAG, "no media session access", e);
+            setStatus("Allow notification access for music");
+        }
+    }
+
+    private void stopWatching() {
+        if (watching) sessions.removeOnActiveSessionsChangedListener(sessionsChanged);
+        watching = false;
+        for (Map.Entry<MediaController, MediaController.Callback> e : watched.entrySet()) {
+            e.getKey().unregisterCallback(e.getValue());
+        }
+        watched.clear();
+    }
+
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionsChanged =
+            list -> watch(list);
+
+    private void watch(List<MediaController> list) {
+        for (Map.Entry<MediaController, MediaController.Callback> e : watched.entrySet()) {
+            e.getKey().unregisterCallback(e.getValue());
+        }
+        watched.clear();
+        if (list != null) {
+            for (MediaController c : list) {
+                if (!MUSIC_APPS.contains(c.getPackageName())) continue;
+                MediaController.Callback cb = new MediaController.Callback() {
+                    @Override public void onPlaybackStateChanged(PlaybackState s) { update(); }
+
+                    @Override public void onSessionDestroyed() { update(); }
+                };
+                c.registerCallback(cb, handler());
+                watched.put(c, cb);
+            }
+        }
+        update();
+    }
+
+    private boolean musicPlaying() {
+        for (MediaController c : watched.keySet()) {
+            PlaybackState s = c.getPlaybackState();
+            if (s == null) continue;
+            int st = s.getState();
+            if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) return true;
+        }
+        return false;
+    }
+
+    private void update() {
+        if (musicPlaying()) {
+            handler().removeCallbacks(stopLater);
+            if (!failed) requestLights();
+        } else {
+            handler().removeCallbacks(stopLater);
+            handler().postDelayed(stopLater, STOP_AFTER_MS);
+        }
+    }
+
+    private final Runnable stopLater = this::releaseLights;
 
     // ------------------------------------------------------------ lights
 
@@ -156,14 +234,11 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private void resetDrawing(int n) {
         pending = new float[n];
         shown = new float[n];
-        wave = new float[n];
         pendingLevel = 0;
         pendingBeat = false;
         pendingKick = 0;
         pendingEnergy = 0;
         pendingNow = 0;
-        peak = 0;
-        peakHold = 0;
         feel = 0;
         barLevel = 0;
         kick = 0;
@@ -280,46 +355,16 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private void draw() {
         int n = shown.length;
         // Liveliness 1..10 -> how much light stays each frame: 0.92 (slow fade) .. 0.78 (snappy)
-        float decay = 0.92f - (integer("sensitivity") - 1) * (0.14f / 9f);
+        float decay = perFrame(0.92f - (integer("sensitivity") - 1) * (0.14f / 9f));
 
         for (int i = 0; i < n; i++) shown[i] = Math.max(shown[i] * decay, pending[i]);
 
-        // Ripple: everything moves one light outward per frame, a beat starts a new pulse.
-        for (int i = n - 1; i > 0; i--) wave[i] = wave[i - 1] * 0.88f;
-        wave[0] = pendingBeat ? 1f : wave[0] * 0.45f;
-
         // Kick envelope: jumps on a bass hit, gone in ~150 ms, so each kick feels like a punch.
-        kick = Math.max(kick * 0.78f, pendingKick);
-        feel += 0.1f * (pendingEnergy - feel);         // loudness, eased over ~0.25 s
+        kick = Math.max(kick * perFrame(0.78f), pendingKick);
+        feel += (1f - perFrame(0.9f)) * (pendingEnergy - feel);         // loudness, eased over ~0.25 s
 
         float[] v = new float[n];
-        switch (choice("style")) {
-            case STYLE_VIBE: {
-                // The song's loudness decides how far up the bar can light and how bright:
-                // a quiet verse is a soft glow at the bottom, a drop fills the bar.
-                // Inside that, kicks punch, bands shimmer, and loud parts keep a steady glow.
-                float reach = 0.2f + 0.8f * feel;
-                for (int i = 0; i < n; i++) {
-                    float p = i / (float) Math.max(1, n - 1);
-                    float gate = Math.max(0f, Math.min(1f, (reach - p) * n + 1f));
-                    float punch = kick * (0.45f + 0.55f * feel) * (1f - 0.3f * p);
-                    float shimmer = 0.75f * shown[i] * (0.5f + 0.5f * feel);
-                    v[i] = gate * Math.max(Math.max(punch, shimmer), 0.3f * feel);
-                }
-                break;
-            }
-            case STYLE_SPECTRUM:
-                System.arraycopy(shown, 0, v, 0, n);
-                break;
-            case STYLE_RIPPLE:
-                for (int i = 0; i < n; i++) v[i] = Math.max(wave[i], 0.25f * shown[i]);
-                break;
-            case STYLE_BAR:
-                drawBar(v, n);
-                break;
-            default:
-                System.arraycopy(shown, 0, v, 0, n);
-        }
+        drawBar(v, n);
 
         Arrays.fill(pending, 0f);
         pendingNow = 0;
@@ -331,32 +376,24 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
     /**
      * Bar: a VU meter. Follows the song's loudness note by note within its own quiet-to-loud
-     * range, jumps up instantly, falls back with gravity, keeps a peak dot above it, and each lit
-     * light shimmers a little with its own band. v[0] is the bottom of the bar.
+     * range, jumps up instantly, falls back with gravity, as one solid column; each lit
+     * light is equally bright. v[0] is the bottom of the bar.
      */
     private void drawBar(float[] v, int n) {
-        float target = Math.min(1f, Math.max(0.9f * pendingNow + 0.25f * kick, 0.8f * feel));
-        float fall = 0.012f + 0.004f * integer("sensitivity");          // Energy = faster fall
+        // Follows each note; kicks add a small bump; never sinks far below the section's loudness.
+        float target = Math.min(1f, Math.max(pendingNow + 0.12f * kick, 0.5f * feel));
+        float fall = (0.012f + 0.004f * integer("sensitivity")) * FRAME_MS / 25f;          // Energy = faster fall
         if (target > barLevel) barLevel += 0.7f * (target - barLevel);
         else barLevel = Math.max(target, barLevel - fall);
 
-        if (barLevel >= peak) {
-            peak = barLevel;
-            peakHold = 12;                                               // ~0.3 s
-        } else if (peakHold > 0) {
-            peakHold--;
-        } else {
-            peak = Math.max(barLevel, peak - 0.012f);
-        }
-
+        // One solid column: every light below the top is fully on, the top one fades in.
         float filled = barLevel * n;
-        for (int i = 0; i < n; i++) {
-            float base = Math.max(0f, Math.min(1f, filled - i));
-            v[i] = base * (0.82f + 0.18f * shown[i]);                    // texture from its band
-        }
-        int top = (int) Math.ceil(filled);                               // first light above the bar
-        int dot = Math.min(n - 1, (int) (peak * n - 0.001f));
-        if (dot >= top && peak > 0.05f) v[dot] = Math.max(v[dot], 0.55f);
+        for (int i = 0; i < n; i++) v[i] = Math.max(0f, Math.min(1f, filled - i));
+    }
+
+    /** A per-frame fade tuned at 40 fps, made to fade just as fast per second at FRAME_MS. */
+    private static float perFrame(float at40fps) {
+        return (float) Math.pow(at40fps, FRAME_MS / 25.0);
     }
 
     /** values[0] is bass / the start of the bar. Maps to light brightness. */

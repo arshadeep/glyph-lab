@@ -93,7 +93,12 @@ public abstract class GlyphFeature {
         return Prefs.getInt(context(), this, (Setting.Slider) Setting.find(settings(), key));
     }
 
-    /** Index of the chosen option of a {@link Setting.Choice}. */
+    /** Changes a slider's stored value, e.g. a limit the feature learned by itself. */
+    protected final void setInteger(String key, int value) {
+        Prefs.putInt(context(), this, (Setting.Slider) Setting.find(settings(), key), value);
+    }
+
+        /** Index of the chosen option of a {@link Setting.Choice}. */
     protected final int choice(String key) {
         return Prefs.getChoice(context(), this, (Setting.Choice) Setting.find(settings(), key));
     }

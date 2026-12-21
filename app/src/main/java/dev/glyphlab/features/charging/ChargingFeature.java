@@ -46,6 +46,9 @@ public class ChargingFeature extends GlyphFeature {
                 Setting.toggle("from_bottom", "Fill from bottom", true),
                 Setting.toggle("pulse", "Pulse", true),
                 Setting.toggle("off_when_full", "Off when full", false),
+                // Phones set to stop at e.g. 90% should show a full bar at 90%. Android doesn't
+                // let apps read that setting, so we also learn it: see learnLimit().
+                Setting.slider("limit", "Charge limit", 50, 100, 100, "%"),
                 Setting.slider("brightness", "Brightness", 10, 100, 100, "%"));
     }
 
@@ -80,6 +83,12 @@ public class ChargingFeature extends GlyphFeature {
         boolean newPlugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         boolean newFull = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                 == BatteryManager.BATTERY_STATUS_FULL;
+        int st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        if (newPlugged && newLevel >= 0 && newLevel < 100 && (st == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+                || st == BatteryManager.BATTERY_STATUS_FULL)) {
+            learnLimit(newLevel);
+            newFull = true;
+        }
         if (newLevel == level && newPlugged == plugged && newFull == full) return;
         level = newLevel;
         plugged = newPlugged;
@@ -87,7 +96,20 @@ public class ChargingFeature extends GlyphFeature {
         update();
     }
 
-    private boolean isFull() { return full || level >= 100; }
+    private int limit() { return integer("limit"); }
+
+    /** Plugged in but no longer charging below 100%: that's the phone's charge limit. */
+    private void learnLimit(int at) {
+        if (at < 50 || at == limit()) return;
+        setInteger("limit", at);
+    }
+
+    private boolean isFull() { return full || level >= limit(); }
+
+    /** Battery level on the bar's scale: the charge limit counts as 100%. */
+    private int shownPercent() {
+        return level < 0 ? level : Math.min(100, Math.round(level * 100f / limit()));
+    }
 
     private void update() {
         setStatus(plugged && level >= 0 ? (isFull() ? "Charged" : "Charging " + level + "%") : null);
@@ -122,7 +144,7 @@ public class ChargingFeature extends GlyphFeature {
         handler().removeCallbacks(frame);
         if (lights == null) return;
 
-        int percent = level;
+        int percent = shownPercent();
         boolean animate = bool("pulse") && !isFull();
         if (previewing) {
             long t = SystemClock.uptimeMillis() - previewStart;

@@ -3,11 +3,9 @@
 Charging meter and music visualiser for the **Nothing Phone (4a)** Glyph Bar.
 
 - **Charging:** the six lights fill with your battery while you're plugged in. The next one pulses.
-- **Music:** the lights move with whatever's playing: Spotify, YouTube, anything. Quiet parts glow soft, drops light the whole bar.
-  - **Vibe:** kicks punch the whole bar, the rest shimmers.
-  - **Spectrum:** one light per band, bass at the bottom.
-  - **Ripple:** a pulse runs up on every kick.
-  - **Bar:** a level meter with gravity and a peak dot.
+  Set to stop at 90%? The bar is full at 90%. Glyph Lab learns your limit the first time charging stops, or set **Charge limit** yourself.
+- **Music:** the lights move with music apps: Spotify, YouTube Music, Apple Music, JioSaavn and more. Videos and reels don't light them. Quiet parts glow soft, drops light the whole bar.
+  A classic level meter: jumps with every note, falls back with gravity, as one solid column.
 - Music takes over while charging; charging comes back when the music stops.
 - Nothing-style UI with a live dot-matrix copy of your lights.
 
@@ -15,7 +13,7 @@ Charging meter and music visualiser for the **Nothing Phone (4a)** Glyph Bar.
 
 1. Download `GlyphLab-1.0.apk` from [Releases](../../releases) and open it on your phone.
 2. Turn on **Glyph Interface** (Quick Settings → Glyphs).
-3. Open Glyph Lab, switch on what you want, and tap **Allow background use**.
+3. Open Glyph Lab, switch on what you want, and tap **Allow background use**. For music, also tap **Allow music detection** (notification access: it's how Android lets an app see which app is playing; Glyph Lab never reads notifications).
 
 **Requirements**
 - Phone (4a). Other Nothing phones may work but aren't tested.

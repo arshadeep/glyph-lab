@@ -30,6 +30,7 @@ final class GlyphController implements GlyphLights {
     private GlyphManager manager;
     private boolean connecting;
     private boolean ready;
+    private int[] lastSent;          // skip resending a frame the lights already show
 
     GlyphController(Context context, GlyphDevice device, Handler main, Listener listener) {
         this.app = context.getApplicationContext();
@@ -100,6 +101,7 @@ final class GlyphController implements GlyphLights {
         manager = null;
         ready = false;
         connecting = false;
+        lastSent = null;
         FrameBus.off(device.channels);
     }
 
@@ -114,6 +116,9 @@ final class GlyphController implements GlyphLights {
         int[] frame = new int[device.channels];
         int n = Math.min(frame.length, brightness.length);
         for (int i = 0; i < n; i++) frame[i] = Math.max(0, Math.min(MAX, brightness[i]));
+        // Every send wakes Nothing's Glyph service; quiet parts and silence repeat the same frame.
+        if (java.util.Arrays.equals(frame, lastSent)) return;
+        lastSent = frame;
         try {
             // Same call the SDK's toggle() makes internally, without building a GlyphFrame.
             manager.setFrameColors(frame);
@@ -133,6 +138,7 @@ final class GlyphController implements GlyphLights {
         } catch (GlyphException e) {
             Log.w(TAG, "displayProgress failed", e);
         }
+        lastSent = null;
         // Mirror for the app screen: lights that the bar covers.
         int[] mirror = new int[device.channels];
         int lit = Math.round(Math.max(0, Math.min(100, percent)) / 100f * device.channels);
@@ -143,6 +149,7 @@ final class GlyphController implements GlyphLights {
     @Override
     public void off() {
         if (ready) manager.turnOff();
+        lastSent = null;
         FrameBus.off(device.channels);
     }
 }

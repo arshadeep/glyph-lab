@@ -85,30 +85,45 @@ final class AudioAnalyzer {
         loudness_.reset();
     }
 
-    /** Loudness against the song's own recent range: ~15 s memory for its loudest and quietest. */
+    /**
+     * Loudness against the song's own recent range. Modern music is heavily compressed: a whole
+     * song often moves only ~5 dB. So the bottom and top of the bar are the quiet and loud ends
+     * (10th and 97th percentile) of the last ~15 s, and the bar spans exactly that.
+     */
     private static final class Energy {
-        boolean started;
-        float smooth, hi, lo, instant;
+        private static final int WINDOW = 300;      // ~15 s of frames at 20 per second
+        private static final float MIN_RANGE_DB = 4f; // steady sound mustn't get stretched
+        private final float[] ring = new float[WINDOW];
+        private final float[] sorted = new float[WINDOW];
+        private int count, next;
+        float smooth, instant;
 
         float update(float db) {
             if (db < -70f) {                           // silence
                 instant = 0f;
-                return 0f;
+                smooth *= 0.85f;
+                return smooth;
             }
-            if (!started) {
-                started = true;
-                smooth = lo = db;
-                hi = db + 10f;                         // assume louder parts are coming
-            }
-            smooth += 0.15f * (db - smooth);
-            hi = Math.max(smooth, hi - 0.03f);         // forgets ~0.6 dB a second
-            lo = Math.min(smooth, lo + 0.03f);
-            float range = Math.max(8f, hi - lo);
-            instant = Math.max(0f, Math.min(1f, (db - (hi - range)) / range));
-            return Math.max(0f, Math.min(1f, (smooth - (hi - range)) / range));
+            ring[next] = db;
+            next = (next + 1) % WINDOW;
+            if (count < WINDOW) count++;
+            System.arraycopy(ring, 0, sorted, 0, count);
+            java.util.Arrays.sort(sorted, 0, count);
+            float lo = sorted[(int) (0.10f * (count - 1))];
+            float hi = sorted[(int) (0.97f * (count - 1))];
+            float range = Math.max(MIN_RANGE_DB, hi - lo);
+            lo = Math.min(lo, (hi + lo) / 2f - range / 2f);
+            instant = Math.max(0f, Math.min(1f, (db - lo) / range));
+            smooth += 0.15f * (instant - smooth);
+            return smooth;
         }
 
-        void reset() { started = false; }
+        void reset() {
+            count = 0;
+            next = 0;
+            smooth = 0;
+            instant = 0;
+        }
     }
 
     /** Average power between two frequencies, in dB (0 = silence, ~45 = full scale). */
