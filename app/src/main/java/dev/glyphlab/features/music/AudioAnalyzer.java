@@ -17,29 +17,20 @@ final class AudioAnalyzer {
     private static final float JUMP_FALL = 0.985f;   // how fast the "biggest jump" forgets
     private static final float SILENCE_DB = 6f;      // below this a band counts as silent
     private static final long MIN_BEAT_GAP_MS = 180;
-    private static final long MIN_HIT_GAP_MS = 140; // fastest rhythm we follow (~16ths at 107 bpm)
+    private static final float GROOVE_HIGH_HZ = 200f; // kick drum and bass line; voices sit above
 
     private Band[] bands = new Band[0];
     private final Band loudness = new Band();
     private final Band bass = new Band();
     private long lastBeat;
-    private final PercussiveOnset drums = new PercussiveOnset();
-    private float onsetAvg, onsetDev, drumPeak;
-    private long lastHit;
-    private final float[] recentHits = new float[32];  // onset of the last 32 hits (~10 s)
-    private int hitCount, hitNext;
 
     /** Per-band excitement, 0..1. bands[0] is the lowest (bass). */
     float[] out = new float[0];
     /**
-     * True if this frame is a drum hit (kick, snare, clap, hat), clearly above the song's usual
-     * drum activity. Singing and chords mostly don't count (see {@link PercussiveOnset}).
+     * The groove: how loud the kick and bass line are right now, ranked within the last ~4 s of
+     * the song, 0..1 (the floor is about one light). Singing barely moves it.
      */
-    boolean hit;
-    /** How strong that hit was, 0..1. */
-    float hitStrength;
-    /** This frame's drum onset strength, for tempo tracking. */
-    float onset;
+    float groove;
     /** Overall loudness compared with its recent average, 0..1. */
     float level;
     /** True if this frame started a bass hit. */
@@ -51,7 +42,8 @@ final class AudioAnalyzer {
     /** Same as energy but this frame only, unsmoothed: for meters that move with every note. */
     float energyNow;
 
-    private final Energy loudness_ = new Energy();
+    private final Energy loudness_ = new Energy(200);   // ~10 s: verse vs chorus
+    private final Energy groove_ = new Energy(80);      // ~4 s: follows the beat closely
 
     /**
      * @param fft           Visualizer FFT bytes: [re0, reN/2, re1, im1, re2, im2, ...]
@@ -87,26 +79,14 @@ final class AudioAnalyzer {
         beat = b > 0.55f && nowMs - lastBeat > MIN_BEAT_GAP_MS;
         if (beat) lastBeat = nowMs;
 
-        onset = drums.update(fft, samplingMilli);
-        // A hit stands out from the last second of drum activity AND is a real share of the
-        // song's recent big hits: a vocal-only stretch has small wiggles, not hits.
-        drumPeak = Math.max(onset, drumPeak * 0.995f);   // forgets over ~7 s
-        float threshold = Math.max(onsetAvg + 1.5f * onsetDev, 0.3f * drumPeak);
-        hit = onset > threshold && onset > 1e-4f && nowMs - lastHit > MIN_HIT_GAP_MS;
-        hitStrength = 0f;
-        if (hit) {
-            lastHit = nowMs;
-            // Strength = how this hit ranks among recent ones, so each song's biggest hits
-            // (whatever their raw size) are the ones that fill the bar.
-            int below = 0;
-            for (int i = 0; i < hitCount; i++) if (recentHits[i] < onset) below++;
-            hitStrength = hitCount > 0 ? (float) below / hitCount : 0.5f;
-            recentHits[hitNext] = onset;
-            hitNext = (hitNext + 1) % recentHits.length;
-            if (hitCount < recentHits.length) hitCount++;
-        }
-        onsetDev += 0.05f * (Math.abs(onset - onsetAvg) - onsetDev);
-        onsetAvg += 0.05f * (onset - onsetAvg);          // ~1 s memory at 20 frames/s
+        // Bass level in true dB: the FFT is auto-levelled per frame, so take the bass's share
+        // of the spectrum and put it on top of the real loudness.
+        double bassPow = power(fft, binHz, bins, LOW_HZ, GROOVE_HIGH_HZ);
+        double allPow = power(fft, binHz, bins, LOW_HZ, high);
+        float bassDb = rmsDb <= -70f || bassPow <= 0 || allPow <= 0
+                ? -96f : rmsDb + (float) (10 * Math.log10(bassPow / allPow));
+        groove_.update(bassDb);
+        groove = groove_.instant;
     }
 
     void reset() {
@@ -116,14 +96,8 @@ final class AudioAnalyzer {
         bass.reset();
         level = 0;
         beat = false;
-        hit = false;
-        hitStrength = 0;
-        drums.reset();
-        onsetAvg = 0;
-        onsetDev = 0;
-        drumPeak = 0;
-        hitCount = 0;
-        hitNext = 0;
+        groove = 0;
+        groove_.reset();
         energy = 0;
         energyNow = 0;
         loudness_.reset();
@@ -138,14 +112,20 @@ final class AudioAnalyzer {
      * mid-song looks broken).
      */
     private static final class Energy {
-        private static final int WINDOW = 200;      // ~10 s of frames at 20 per second
+        private final int WINDOW;
         private static final float FLOOR = 0.18f;    // quietest part of a song: about one light
         private static final float MIN_RANGE_DB = 4f; // steady sound mustn't get stretched
         private static final double TOP_CURVE = 1.6;  // >1 makes the top rarer: full bar ~5% of the time
-        private final float[] ring = new float[WINDOW];
-        private final float[] sorted = new float[WINDOW];
+        private final float[] ring;
+        private final float[] sorted;
         private int count, next;
         float smooth, instant;
+
+        Energy(int window) {
+            WINDOW = window;
+            ring = new float[window];
+            sorted = new float[window];
+        }
 
         float update(float db) {
             if (db < -70f) {                           // silence
@@ -190,6 +170,19 @@ final class AudioAnalyzer {
             smooth = 0;
             instant = 0;
         }
+    }
+
+    /** Total power between two frequencies (sum over FFT bins). */
+    private static double power(byte[] fft, float binHz, int bins, float f0, float f1) {
+        int k0 = Math.max(1, (int) (f0 / binHz));
+        int k1 = Math.min(bins, Math.max(k0 + 1, (int) Math.ceil(f1 / binHz)));
+        double power = 0;
+        for (int k = k0; k < k1; k++) {
+            float re = fft[2 * k];
+            float im = fft[2 * k + 1];
+            power += re * re + im * im;
+        }
+        return power;
     }
 
     /** Average power between two frequencies, in dB (0 = silence, ~45 = full scale). */

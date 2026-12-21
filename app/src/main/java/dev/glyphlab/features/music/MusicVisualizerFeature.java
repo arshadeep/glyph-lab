@@ -60,7 +60,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private boolean watching;
     private Visualizer visualizer;
     private final AudioAnalyzer analyzer = new AudioAnalyzer();
-    private final BeatTracker beats = new BeatTracker();
     private GlyphLights lights;
     private boolean failed;
 
@@ -80,14 +79,12 @@ public class MusicVisualizerFeature extends GlyphFeature {
     /** Audio results waiting out the light delay (for Bluetooth earbuds). */
     private static final class Snap {
         long at; float[] bands; float level; boolean beat; float kick; float energy; float energyNow;
-        float onset; boolean hit; float hitStrength;
     }
     private final ArrayDeque<Snap> queue = new ArrayDeque<>();
 
     // What's on screen, decaying between audio frames
     private float[] shown = new float[0];
     private float barLevel;
-    private float beatPeak;             // bar height the last beat threw it to, fading
 
     private Runnable previewDone;
     private long previewStart;
@@ -249,10 +246,8 @@ public class MusicVisualizerFeature extends GlyphFeature {
         fallSpeed = 0;
         feel = 0;
         barLevel = 0;
-        beatPeak = 0;
         queue.clear();
         analyzer.reset();
-        beats.reset();
     }
 
     // ------------------------------------------------------------ audio in
@@ -326,32 +321,9 @@ public class MusicVisualizerFeature extends GlyphFeature {
         snap.bands = analyzer.out.clone();
         snap.level = analyzer.level;
         snap.beat = analyzer.beat;
-        snap.onset = analyzer.onset;
-        snap.hit = analyzer.hit;
-        snap.hitStrength = analyzer.hitStrength;
         snap.energy = analyzer.energy;
-        snap.energyNow = analyzer.energyNow;
+        snap.energyNow = analyzer.groove;
         queue.addLast(snap);
-    }
-
-    /**
-     * Queues a beat for the next frame. {@code strength} 0..1 is how big the drum hit is among
-     * the song's recent ones (negative = nothing to show). Drum hits land at ~4 lights and up;
-     * only about the top 10% (the song's biggest moments) fill the bar.
-     */
-    private void pulse(float strength) {
-        if (strength < 0f) return;
-        pendingKick = Math.max(pendingKick, 0.6f + 0.4f * (float) Math.pow(strength, 2.5));
-    }
-
-    /**
-     * A beat the tempo grid expects but the drums didn't play (a vocal-only stretch, a quiet
-     * bar): just a small nod, fading away if the drums stay out.
-     */
-    private void nod(float strength) {
-        if (strength < 0f) return;
-        float fade = Math.max(0f, 1f - beats.missed / 6f);
-        if (fade > 0f) pendingKick = Math.max(pendingKick, 0.22f + 0.18f * fade);
     }
 
     /** Releases audio results whose light delay has passed into the next frame. */
@@ -364,8 +336,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
             }
             pendingLevel = Math.max(pendingLevel, s.level);
             pendingBeat |= s.beat;
-            beats.addOnset(s.onset, s.at);
-            if (s.hit) pulse(beats.onHit(s.at, s.hitStrength));
             pendingEnergy = s.energy;
             pendingNow = Math.max(pendingNow, s.energyNow);
             pendingFresh = true;
@@ -380,10 +350,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
             if (lights == null) return;
             if (previewDone != null && !fakeAudio()) return;   // preview finished
             drainQueue();
-            // Beats the song plays quietly still get a pulse, on time, from the tempo grid.
-            if (previewDone == null) {
-                nod(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f));
-            }
             draw();
             handler().postDelayed(this, FRAME_MS);
         }
@@ -411,32 +377,20 @@ public class MusicVisualizerFeature extends GlyphFeature {
     }
 
     /**
-     * Bar: rhythm-driven. Each hit (kick, snare, clap, chord, syllable) throws the bar up
-     * (higher for harder hits and louder parts of the song: a strong hit in the drop fills it), then it falls back with gravity to a
-     * low resting level that follows the song's loudness. So it pulses with the beat. Every
-     * lit light is equally bright. v[0] is the bottom of the bar.
+     * Bar: follows the groove (kick drum and bass line) live, as one solid column. Jumps up
+     * with each kick, falls back with gravity; voices barely move it. Each lit light is
+     * equally bright. v[0] is the bottom of the bar.
      */
     private void drawBar(float[] v, int n) {
         // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
-        // resting level doesn't dip and jump back. Rises fast, settles a bit slower.
-        if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
-        float rest = 0.06f + 0.2f * heldNow;                              // ~0.5..1.5 lights between beats
-
-        boolean hit = pendingKick > 0f;                                   // a pulse this frame
-        if (hit) beatPeak = Math.max(beatPeak, pendingKick);
-        float target = Math.max(rest, beatPeak);
-        beatPeak *= perFrame(0.6f);                                       // only a moment; gravity does the fall
-
-        if (hit && target > barLevel) {
-            barLevel = target;                                           // a hit snaps straight up
-            fallSpeed = 0;
-        } else if (target > barLevel) {
-            barLevel += 0.55f * (target - barLevel);
+        // bar doesn't dip and jump back. Rises fast, settles a bit slower.
+        if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.85f : 0.5f) * (pendingNow - heldNow);
+        float target = heldNow;
+        if (target > barLevel) {
+            barLevel += 0.7f * (target - barLevel);                      // kicks snap up
             fallSpeed = 0;
         } else {
             // Winamp-style gravity: starts falling slowly and speeds up. Energy = heavier gravity.
-            // Heavy enough that the bar is back down before the next beat (~0.3 s for half the bar
-            // at Energy 7), so each beat reads as its own pulse.
             float g = (0.005f + 0.0007f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
             fallSpeed = Math.min(0.12f, fallSpeed + g);
             barLevel = Math.max(target, barLevel - fallSpeed);
@@ -495,7 +449,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         long beatPhase = t % 500;
         if (beatPhase < FRAME_MS) {                       // kick on every beat
             pendingBeat = true;
-            pulse(t % 2000 < FRAME_MS ? 1f : 0.55f);          // a big one every bar of 4
+            pendingNow = Math.max(pendingNow, t % 2000 < FRAME_MS ? 1f : 0.7f);  // big one every 4
             pending[0] = 1f;
             if (n > 1) pending[1] = 0.8f;
             pendingLevel = 1f;
