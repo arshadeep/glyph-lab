@@ -88,10 +88,12 @@ final class AudioAnalyzer {
     /**
      * Loudness against the song's own recent range. Modern music is heavily compressed: a whole
      * song often moves only ~5 dB. So the bottom and top of the bar are the quiet and loud ends
-     * (10th and 97th percentile) of the last ~15 s, and the bar spans exactly that.
+     * (10th and 90th percentile) of the last ~10 s, and the bar spans that, never dropping below
+     * about one light while music plays (a dark bar mid-song looks broken).
      */
     private static final class Energy {
-        private static final int WINDOW = 300;      // ~15 s of frames at 20 per second
+        private static final int WINDOW = 200;      // ~10 s of frames at 20 per second
+        private static final float FLOOR = 0.18f;    // quietest part of a song: about one light
         private static final float MIN_RANGE_DB = 4f; // steady sound mustn't get stretched
         private final float[] ring = new float[WINDOW];
         private final float[] sorted = new float[WINDOW];
@@ -110,10 +112,10 @@ final class AudioAnalyzer {
             System.arraycopy(ring, 0, sorted, 0, count);
             java.util.Arrays.sort(sorted, 0, count);
             float lo = sorted[(int) (0.10f * (count - 1))];
-            float hi = sorted[(int) (0.97f * (count - 1))];
+            float hi = sorted[(int) (0.90f * (count - 1))];
             float range = Math.max(MIN_RANGE_DB, hi - lo);
             lo = Math.min(lo, (hi + lo) / 2f - range / 2f);
-            instant = Math.max(0f, Math.min(1f, (db - lo) / range));
+            instant = FLOOR + (1f - FLOOR) * Math.max(0f, Math.min(1f, (db - lo) / range));
             smooth += 0.15f * (instant - smooth);
             return smooth;
         }
