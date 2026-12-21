@@ -17,15 +17,14 @@ final class AudioAnalyzer {
     private static final float JUMP_FALL = 0.985f;   // how fast the "biggest jump" forgets
     private static final float SILENCE_DB = 6f;      // below this a band counts as silent
     private static final long MIN_BEAT_GAP_MS = 180;
-    private static final int RHYTHM_BANDS = 16;     // finer split just for finding hits
     private static final long MIN_HIT_GAP_MS = 140; // fastest rhythm we follow (~16ths at 107 bpm)
 
     private Band[] bands = new Band[0];
     private final Band loudness = new Band();
     private final Band bass = new Band();
     private long lastBeat;
-    private Band[] rhythmBands = new Band[0];
-    private float onsetAvg;
+    private final PercussiveOnset drums = new PercussiveOnset();
+    private float onsetAvg, onsetDev, drumPeak;
     private long lastHit;
     private final float[] recentHits = new float[32];  // onset of the last 32 hits (~10 s)
     private int hitCount, hitNext;
@@ -33,13 +32,13 @@ final class AudioAnalyzer {
     /** Per-band excitement, 0..1. bands[0] is the lowest (bass). */
     float[] out = new float[0];
     /**
-     * True if this frame is a rhythmic hit: any instrument (kick, snare, clap, chord, sung
-     * syllable) starting, found as a jump in the spectrum well above the song's usual jumpiness.
+     * True if this frame is a drum hit (kick, snare, clap, hat), clearly above the song's usual
+     * drum activity. Singing and chords mostly don't count (see {@link PercussiveOnset}).
      */
     boolean hit;
     /** How strong that hit was, 0..1. */
     float hitStrength;
-    /** This frame's onset strength (how much the spectrum just jumped), for tempo tracking. */
+    /** This frame's drum onset strength, for tempo tracking. */
     float onset;
     /** Overall loudness compared with its recent average, 0..1. */
     float level;
@@ -88,22 +87,12 @@ final class AudioAnalyzer {
         beat = b > 0.55f && nowMs - lastBeat > MIN_BEAT_GAP_MS;
         if (beat) lastBeat = nowMs;
 
-        // Spectral flux: how much of the spectrum just got louder. Counts every instrument.
-        if (rhythmBands.length != RHYTHM_BANDS) {
-            rhythmBands = new Band[RHYTHM_BANDS];
-            for (int i = 0; i < RHYTHM_BANDS; i++) rhythmBands[i] = new Band();
-        }
-        float flux = 0;
-        for (int i = 0; i < RHYTHM_BANDS; i++) {
-            float f0 = (float) (LOW_HZ * Math.pow(high / LOW_HZ, (double) i / RHYTHM_BANDS));
-            float f1 = (float) (LOW_HZ * Math.pow(high / LOW_HZ, (double) (i + 1) / RHYTHM_BANDS));
-            flux += rhythmBands[i].update(db(fft, binHz, bins, f0, f1), minJumpDb);
-        }
-        flux /= RHYTHM_BANDS;
-        onset = Math.max(flux, 0.6f * b);                // a lone kick still counts
-        // A hit stands out from the song's usual jumpiness (busy songs need a bigger jump).
-        float threshold = Math.max(0.12f, 1.5f * onsetAvg);
-        hit = onset > threshold && nowMs - lastHit > MIN_HIT_GAP_MS;
+        onset = drums.update(fft, samplingMilli);
+        // A hit stands out from the last second of drum activity AND is a real share of the
+        // song's recent big hits: a vocal-only stretch has small wiggles, not hits.
+        drumPeak = Math.max(onset, drumPeak * 0.995f);   // forgets over ~7 s
+        float threshold = Math.max(onsetAvg + 1.5f * onsetDev, 0.3f * drumPeak);
+        hit = onset > threshold && onset > 1e-4f && nowMs - lastHit > MIN_HIT_GAP_MS;
         hitStrength = 0f;
         if (hit) {
             lastHit = nowMs;
@@ -116,6 +105,7 @@ final class AudioAnalyzer {
             hitNext = (hitNext + 1) % recentHits.length;
             if (hitCount < recentHits.length) hitCount++;
         }
+        onsetDev += 0.05f * (Math.abs(onset - onsetAvg) - onsetDev);
         onsetAvg += 0.05f * (onset - onsetAvg);          // ~1 s memory at 20 frames/s
     }
 
@@ -128,8 +118,10 @@ final class AudioAnalyzer {
         beat = false;
         hit = false;
         hitStrength = 0;
-        rhythmBands = new Band[0];
+        drums.reset();
         onsetAvg = 0;
+        onsetDev = 0;
+        drumPeak = 0;
         hitCount = 0;
         hitNext = 0;
         energy = 0;

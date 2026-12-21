@@ -27,7 +27,7 @@ final class BeatTracker {
     private long nextBeat;            // audio time of the next expected beat, 0 = none yet
     private long lastShown;           // audio time of the last beat shown
     private float lastStrength;       // how strongly it was shown
-    private int missed;               // beats in a row filled in with no real hit on them
+    int missed;                       // beats in a row filled in with no real hit on them
 
     /** One audio frame: its onset strength and time. Recomputes the tempo about once a second. */
     void addOnset(float onset, long t) {

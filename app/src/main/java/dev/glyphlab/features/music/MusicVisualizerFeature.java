@@ -335,13 +335,23 @@ public class MusicVisualizerFeature extends GlyphFeature {
     }
 
     /**
-     * Queues a beat for the next frame. {@code strength} 0..1 is how big the hit is among the
-     * song's recent ones (negative = nothing to show). Beats land at ~4 lights and up; only about
-     * the top 10% (the song's biggest moments) fill it.
+     * Queues a beat for the next frame. {@code strength} 0..1 is how big the drum hit is among
+     * the song's recent ones (negative = nothing to show). Drum hits land at ~4 lights and up;
+     * only about the top 10% (the song's biggest moments) fill the bar.
      */
     private void pulse(float strength) {
         if (strength < 0f) return;
-        pendingKick = Math.max(pendingKick, 0.7f + 0.3f * (float) Math.pow(strength, 2.5));
+        pendingKick = Math.max(pendingKick, 0.6f + 0.4f * (float) Math.pow(strength, 2.5));
+    }
+
+    /**
+     * A beat the tempo grid expects but the drums didn't play (a vocal-only stretch, a quiet
+     * bar): just a small nod, fading away if the drums stay out.
+     */
+    private void nod(float strength) {
+        if (strength < 0f) return;
+        float fade = Math.max(0f, 1f - beats.missed / 6f);
+        if (fade > 0f) pendingKick = Math.max(pendingKick, 0.22f + 0.18f * fade);
     }
 
     /** Releases audio results whose light delay has passed into the next frame. */
@@ -372,7 +382,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
             drainQueue();
             // Beats the song plays quietly still get a pulse, on time, from the tempo grid.
             if (previewDone == null) {
-                pulse(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f));
+                nod(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f));
             }
             draw();
             handler().postDelayed(this, FRAME_MS);
@@ -410,7 +420,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
         // resting level doesn't dip and jump back. Rises fast, settles a bit slower.
         if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
-        float rest = 0.08f + 0.3f * heldNow;                              // ~1..2 lights between beats
+        float rest = 0.06f + 0.2f * heldNow;                              // ~0.5..1.5 lights between beats
 
         boolean hit = pendingKick > 0f;                                   // a pulse this frame
         if (hit) beatPeak = Math.max(beatPeak, pendingKick);
