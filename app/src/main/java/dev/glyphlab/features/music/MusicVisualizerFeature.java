@@ -60,6 +60,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private boolean watching;
     private Visualizer visualizer;
     private final AudioAnalyzer analyzer = new AudioAnalyzer();
+    private final BeatTracker beats = new BeatTracker();
     private GlyphLights lights;
     private boolean failed;
 
@@ -79,13 +80,14 @@ public class MusicVisualizerFeature extends GlyphFeature {
     /** Audio results waiting out the light delay (for Bluetooth earbuds). */
     private static final class Snap {
         long at; float[] bands; float level; boolean beat; float kick; float energy; float energyNow;
+        float onset; boolean hit; float hitStrength;
     }
     private final ArrayDeque<Snap> queue = new ArrayDeque<>();
 
     // What's on screen, decaying between audio frames
     private float[] shown = new float[0];
     private float barLevel;
-    private float kick;
+    private float beatPeak;             // bar height the last beat threw it to, fading
 
     private Runnable previewDone;
     private long previewStart;
@@ -247,9 +249,10 @@ public class MusicVisualizerFeature extends GlyphFeature {
         fallSpeed = 0;
         feel = 0;
         barLevel = 0;
-        kick = 0;
+        beatPeak = 0;
         queue.clear();
         analyzer.reset();
+        beats.reset();
     }
 
     // ------------------------------------------------------------ audio in
@@ -323,10 +326,24 @@ public class MusicVisualizerFeature extends GlyphFeature {
         snap.bands = analyzer.out.clone();
         snap.level = analyzer.level;
         snap.beat = analyzer.beat;
-        snap.kick = analyzer.beat ? Math.max(0.7f, analyzer.bassHit) : 0f;
+        snap.onset = analyzer.onset;
+        snap.hit = analyzer.hit;
+        snap.hitStrength = analyzer.hitStrength;
         snap.energy = analyzer.energy;
         snap.energyNow = analyzer.energyNow;
         queue.addLast(snap);
+    }
+
+    /**
+     * Queues a pulse for the next frame. {@code strength} 0..1 is how big the hit is among the
+     * song's recent ones (negative = nothing to show). Beats land at ~4 lights and up; only about
+     * the top 10% (the song's biggest moments) fill it. Off-beat hits only nudge it.
+     */
+    private void pulse(float strength, boolean offBeat) {
+        if (strength < 0f) return;
+        float peak = offBeat ? 0.3f + 0.25f * strength
+                : 0.6f + 0.4f * (float) Math.pow(strength, 2.5);
+        pendingKick = Math.max(pendingKick, peak);
     }
 
     /** Releases audio results whose light delay has passed into the next frame. */
@@ -339,7 +356,8 @@ public class MusicVisualizerFeature extends GlyphFeature {
             }
             pendingLevel = Math.max(pendingLevel, s.level);
             pendingBeat |= s.beat;
-            pendingKick = Math.max(pendingKick, s.kick);
+            beats.addOnset(s.onset, s.at);
+            if (s.hit) pulse(beats.onHit(s.at, s.hitStrength), beats.offBeat);
             pendingEnergy = s.energy;
             pendingNow = Math.max(pendingNow, s.energyNow);
             pendingFresh = true;
@@ -354,6 +372,10 @@ public class MusicVisualizerFeature extends GlyphFeature {
             if (lights == null) return;
             if (previewDone != null && !fakeAudio()) return;   // preview finished
             drainQueue();
+            // Beats the song plays quietly still get a pulse, on time, from the tempo grid.
+            if (previewDone == null) {
+                pulse(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f), false);
+            }
             draw();
             handler().postDelayed(this, FRAME_MS);
         }
@@ -366,8 +388,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
         for (int i = 0; i < n; i++) shown[i] = Math.max(shown[i] * decay, pending[i]);
 
-        // Kick envelope: jumps on a bass hit, gone in ~150 ms, so each kick feels like a punch.
-        kick = Math.max(kick * perFrame(0.78f), pendingKick);
         feel += (1f - perFrame(0.9f)) * (pendingEnergy - feel);         // loudness, eased over ~0.25 s
 
         float[] v = new float[n];
@@ -383,22 +403,32 @@ public class MusicVisualizerFeature extends GlyphFeature {
     }
 
     /**
-     * Bar: a VU meter. Follows the song's loudness note by note within its own quiet-to-loud
-     * range, jumps up instantly, falls back with gravity, as one solid column; each lit
-     * light is equally bright. v[0] is the bottom of the bar.
+     * Bar: rhythm-driven. Each hit (kick, snare, clap, chord, syllable) throws the bar up
+     * (higher for harder hits and louder parts of the song: a strong hit in the drop fills it), then it falls back with gravity to a
+     * low resting level that follows the song's loudness. So it pulses with the beat. Every
+     * lit light is equally bright. v[0] is the bottom of the bar.
      */
     private void drawBar(float[] v, int n) {
         // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
-        // bar doesn't dip and jump back (that was the stutter). Rises fast, settles a bit slower.
+        // resting level doesn't dip and jump back. Rises fast, settles a bit slower.
         if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
-        float target = Math.min(1f, Math.max(heldNow + 0.08f * kick, 0.4f * feel));
-        if (target > barLevel) {
-            barLevel += 0.55f * (target - barLevel);                     // quick, not a hard jump
+        float rest = 0.08f + 0.3f * heldNow;                              // ~1..2 lights between beats
+
+        boolean hit = pendingKick > 0f;                                   // a pulse this frame
+        if (hit) beatPeak = Math.max(beatPeak, pendingKick);
+        float target = Math.max(rest, beatPeak);
+        beatPeak *= perFrame(0.6f);                                       // only a moment; gravity does the fall
+
+        if (hit && target > barLevel) {
+            barLevel = target;                                           // a hit snaps straight up
+            fallSpeed = 0;
+        } else if (target > barLevel) {
+            barLevel += 0.55f * (target - barLevel);
             fallSpeed = 0;
         } else {
             // Winamp-style gravity: starts falling slowly and speeds up. Energy = heavier gravity.
-            // Heavy enough that the bar drops between beats (~0.3 s for half the bar at Energy 7)
-            // instead of being caught near the top by the next one.
+            // Heavy enough that the bar is back down before the next beat (~0.3 s for half the bar
+            // at Energy 7), so each beat reads as its own pulse.
             float g = (0.005f + 0.0007f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
             fallSpeed = Math.min(0.12f, fallSpeed + g);
             barLevel = Math.max(target, barLevel - fallSpeed);
@@ -457,7 +487,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         long beatPhase = t % 500;
         if (beatPhase < FRAME_MS) {                       // kick on every beat
             pendingBeat = true;
-            pendingKick = 1f;
+            pulse(t % 2000 < FRAME_MS ? 1f : 0.55f, false);   // a big one every bar of 4
             pending[0] = 1f;
             if (n > 1) pending[1] = 0.8f;
             pendingLevel = 1f;
