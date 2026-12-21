@@ -9,4 +9,6 @@
     <string name="glyph_off">Glyph Interface is off. Turn it on in Quick Settings.</string>
     <string name="preview">Try it</string>
     <string name="battery">Allow background use</string>
+    <string name="music_access">Allow music detection</string>
+    <string name="music_access_why">So only music apps light the Glyphs, not videos or reels. Android calls this notification access; Glyph Lab never reads your notifications.</string>
 </resources>

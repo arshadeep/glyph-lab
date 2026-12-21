@@ -35,6 +35,10 @@ public final class FrameBus {
 
     static void frame(int[] brightness) {
         int[] copy = brightness.clone();
+        if (listeners.isEmpty()) {          // app closed: nothing to redraw, just remember it
+            lastFrame = copy;
+            return;
+        }
         main.post(() -> {
             lastFrame = copy;
             for (Listener l : listeners) l.onFrame(copy);

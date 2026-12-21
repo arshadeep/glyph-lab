@@ -39,6 +39,7 @@ import dev.glyphlab.core.GlyphFeature;
 import dev.glyphlab.core.GlyphService;
 import dev.glyphlab.core.Prefs;
 import dev.glyphlab.core.Setting;
+import dev.glyphlab.features.music.MediaListener;
 
 /**
  * Lists every feature from {@link FeatureRegistry} with its switch, settings and preview.
@@ -56,6 +57,7 @@ public class MainActivity extends Activity implements FrameBus.Listener {
     private final Map<String, View> previewButtons = new HashMap<>();
     private GlyphFeature pendingFeature;     // waiting for a permission answer
     private TextView batteryButton;
+    private View musicAccess;
     private TextView glyphOffWarning;
     private GlyphPreviewView preview;
     private TextView statusLine;
@@ -107,6 +109,17 @@ public class MainActivity extends Activity implements FrameBus.Listener {
                 Uri.parse("package:" + getPackageName()))));
         root.addView(batteryButton, margins(0, 0, 0, dp(12)));
 
+        LinearLayout access = column();
+        TextView accessButton = pill(getString(R.string.music_access), true);
+        accessButton.setOnClickListener(v -> startActivity(new Intent(
+                Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        MediaListener.component(this).flattenToString())));
+        access.addView(accessButton);
+        access.addView(text(getString(R.string.music_access_why), 13, GREY), margins(dp(4), dp(6), dp(4), 0));
+        musicAccess = access;
+        root.addView(access, margins(0, 0, 0, dp(12)));
+
         for (GlyphFeature f : FeatureRegistry.all()) root.addView(featureCard(f), margins(0, 0, 0, dp(12)));
 
         ScrollView scroll = new ScrollView(this);
@@ -136,6 +149,21 @@ public class MainActivity extends Activity implements FrameBus.Listener {
         // "led_effect_enable" is Nothing's main Glyph Interface switch (Settings, or the Glyphs tile).
         boolean glyphOn = Settings.Global.getInt(getContentResolver(), "led_effect_enable", 1) != 0;
         glyphOffWarning.setVisibility(glyphOn ? View.GONE : View.VISIBLE);
+        updateMusicAccess();
+        // Coming back from the access screen: let the music feature start watching.
+        GlyphFeature music = music();
+        if (music != null) GlyphService.settingsChanged(this, music);
+    }
+
+    private GlyphFeature music() {
+        for (GlyphFeature f : FeatureRegistry.all()) if ("music".equals(f.id())) return f;
+        return null;
+    }
+
+    private void updateMusicAccess() {
+        GlyphFeature music = music();
+        boolean show = music != null && Prefs.isEnabled(this, music) && !MediaListener.hasAccess(this);
+        musicAccess.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -296,6 +324,7 @@ public class MainActivity extends Activity implements FrameBus.Listener {
             p.setEnabled(on);
             p.setAlpha(on ? 1f : 0.4f);
         }
+        if (musicAccess != null) updateMusicAccess();
     }
 
     @Override
