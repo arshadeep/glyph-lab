@@ -85,7 +85,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
     // What's on screen, decaying between audio frames
     private float[] shown = new float[0];
     private float barLevel;
-    private float kick;
 
     private Runnable previewDone;
     private long previewStart;
@@ -247,7 +246,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
         fallSpeed = 0;
         feel = 0;
         barLevel = 0;
-        kick = 0;
         queue.clear();
         analyzer.reset();
     }
@@ -323,9 +321,8 @@ public class MusicVisualizerFeature extends GlyphFeature {
         snap.bands = analyzer.out.clone();
         snap.level = analyzer.level;
         snap.beat = analyzer.beat;
-        snap.kick = analyzer.beat ? Math.max(0.7f, analyzer.bassHit) : 0f;
         snap.energy = analyzer.energy;
-        snap.energyNow = analyzer.energyNow;
+        snap.energyNow = analyzer.groove;
         queue.addLast(snap);
     }
 
@@ -339,7 +336,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
             }
             pendingLevel = Math.max(pendingLevel, s.level);
             pendingBeat |= s.beat;
-            pendingKick = Math.max(pendingKick, s.kick);
             pendingEnergy = s.energy;
             pendingNow = Math.max(pendingNow, s.energyNow);
             pendingFresh = true;
@@ -366,8 +362,6 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
         for (int i = 0; i < n; i++) shown[i] = Math.max(shown[i] * decay, pending[i]);
 
-        // Kick envelope: jumps on a bass hit, gone in ~150 ms, so each kick feels like a punch.
-        kick = Math.max(kick * perFrame(0.78f), pendingKick);
         feel += (1f - perFrame(0.9f)) * (pendingEnergy - feel);         // loudness, eased over ~0.25 s
 
         float[] v = new float[n];
@@ -383,22 +377,22 @@ public class MusicVisualizerFeature extends GlyphFeature {
     }
 
     /**
-     * Bar: a VU meter. Follows the song's loudness note by note within its own quiet-to-loud
-     * range, jumps up instantly, falls back with gravity, as one solid column; each lit
-     * light is equally bright. v[0] is the bottom of the bar.
+     * Bar: follows the groove (kick drum and bass line) live, as one solid column. Jumps up
+     * with each kick, falls back with gravity; voices barely move it. Each lit light is
+     * equally bright. v[0] is the bottom of the bar.
      */
     private void drawBar(float[] v, int n) {
         // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
-        // bar doesn't dip and jump back (that was the stutter). Rises fast, settles a bit slower.
-        if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
-        float target = Math.min(1f, Math.max(heldNow + 0.12f * kick, 0.5f * feel));
+        // bar doesn't dip and jump back. Rises fast, settles a bit slower.
+        if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.85f : 0.5f) * (pendingNow - heldNow);
+        float target = heldNow;
         if (target > barLevel) {
-            barLevel += 0.55f * (target - barLevel);                     // quick, not a hard jump
+            barLevel += 0.7f * (target - barLevel);                      // kicks snap up
             fallSpeed = 0;
         } else {
             // Winamp-style gravity: starts falling slowly and speeds up. Energy = heavier gravity.
-            float g = (0.0025f + 0.0003f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
-            fallSpeed = Math.min(0.08f, fallSpeed + g);
+            float g = (0.005f + 0.0007f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
+            fallSpeed = Math.min(0.12f, fallSpeed + g);
             barLevel = Math.max(target, barLevel - fallSpeed);
         }
 
@@ -455,7 +449,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         long beatPhase = t % 500;
         if (beatPhase < FRAME_MS) {                       // kick on every beat
             pendingBeat = true;
-            pendingKick = 1f;
+            pendingNow = Math.max(pendingNow, t % 2000 < FRAME_MS ? 1f : 0.7f);  // big one every 4
             pending[0] = 1f;
             if (n > 1) pending[1] = 0.8f;
             pendingLevel = 1f;
