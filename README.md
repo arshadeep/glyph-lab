@@ -11,7 +11,7 @@ Charging meter and music visualiser for the **Nothing Phone (4a)** Glyph Bar.
 
 ## Install
 
-1. Download `GlyphLab-1.1.apk` from [Releases](../../releases) and open it on your phone.
+1. Download `GlyphLab-1.2.apk` from [Releases](../../releases) and open it on your phone.
 2. Turn on **Glyph Interface** (Quick Settings → Glyphs).
 3. Open Glyph Lab, switch on what you want, and tap **Allow background use**. For music, also tap **Allow music detection** (notification access: it's how Android lets an app see which app is playing; Glyph Lab never reads notifications).
 
