@@ -70,6 +70,9 @@ public class MusicVisualizerFeature extends GlyphFeature {
     private float pendingKick;
     private float pendingEnergy;
     private float pendingNow;           // loudest unsmoothed frame since the last draw
+    private boolean pendingFresh;       // new audio arrived since the last draw
+    private float heldNow;              // last audio level, held between audio frames
+    private float fallSpeed;            // bar's current falling speed (gravity)
     private float feel;                 // song loudness, eased
     private final Visualizer.MeasurementPeakRms rms = new Visualizer.MeasurementPeakRms();
 
@@ -239,6 +242,9 @@ public class MusicVisualizerFeature extends GlyphFeature {
         pendingKick = 0;
         pendingEnergy = 0;
         pendingNow = 0;
+        pendingFresh = false;
+        heldNow = 0;
+        fallSpeed = 0;
         feel = 0;
         barLevel = 0;
         kick = 0;
@@ -336,6 +342,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
             pendingKick = Math.max(pendingKick, s.kick);
             pendingEnergy = s.energy;
             pendingNow = Math.max(pendingNow, s.energyNow);
+            pendingFresh = true;
         }
     }
 
@@ -368,6 +375,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
 
         Arrays.fill(pending, 0f);
         pendingNow = 0;
+        pendingFresh = false;
         pendingLevel = 0;
         pendingBeat = false;
         pendingKick = 0;
@@ -380,11 +388,19 @@ public class MusicVisualizerFeature extends GlyphFeature {
      * light is equally bright. v[0] is the bottom of the bar.
      */
     private void drawBar(float[] v, int n) {
-        // Follows each note; kicks add a small bump; never sinks far below the section's loudness.
-        float target = Math.min(1f, Math.max(pendingNow + 0.12f * kick, 0.5f * feel));
-        float fall = (0.012f + 0.004f * integer("sensitivity")) * FRAME_MS / 25f;          // Energy = faster fall
-        if (target > barLevel) barLevel += 0.7f * (target - barLevel);
-        else barLevel = Math.max(target, barLevel - fall);
+        // Audio comes 20 times a second, drawing 30: hold the level between audio frames so the
+        // bar doesn't dip and jump back (that was the stutter). Rises fast, settles a bit slower.
+        if (pendingFresh) heldNow += (pendingNow > heldNow ? 0.75f : 0.5f) * (pendingNow - heldNow);
+        float target = Math.min(1f, Math.max(heldNow + 0.12f * kick, 0.5f * feel));
+        if (target > barLevel) {
+            barLevel += 0.55f * (target - barLevel);                     // quick, not a hard jump
+            fallSpeed = 0;
+        } else {
+            // Winamp-style gravity: starts falling slowly and speeds up. Energy = heavier gravity.
+            float g = (0.0025f + 0.0003f * integer("sensitivity")) * (FRAME_MS / 33f) * (FRAME_MS / 33f);
+            fallSpeed = Math.min(0.08f, fallSpeed + g);
+            barLevel = Math.max(target, barLevel - fallSpeed);
+        }
 
         // One solid column: every light below the top is fully on, the top one fades in.
         float filled = barLevel * n;
@@ -435,6 +451,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         int n = pending.length;
         pendingEnergy = Math.min(1f, t / 3500f);          // builds up like a drop
         pendingNow = pendingEnergy * (0.6f + 0.4f * (float) Math.abs(Math.sin(t / 90.0)));
+        pendingFresh = true;
         long beatPhase = t % 500;
         if (beatPhase < FRAME_MS) {                       // kick on every beat
             pendingBeat = true;
