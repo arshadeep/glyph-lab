@@ -6,8 +6,9 @@ package dev.glyphlab.features.music;
  *
  * <p>Tempo: every second, the last ~6 s of onset strength (how much the spectrum just jumped) is
  * compared with itself shifted by every beat length from 70 to 180 bpm; the shift where hits
- * line up best is the beat. Phase: each real hit near a predicted beat pulls the grid onto it,
- * and beats the song doesn't play loudly are filled in from the grid, so the pulse stays steady.
+ * line up best is the beat. Phase: each real hit near a predicted beat nudges the grid toward it,
+ * beats the song doesn't play loudly are filled in from the grid, and everything between beats
+ * is ignored. In a busy song the bar just keeps the one rhythm.
  */
 final class BeatTracker {
 
@@ -15,13 +16,12 @@ final class BeatTracker {
     private static final float MIN_BPM = 70f, MAX_BPM = 180f;
     private static final float WINDOW = 0.25f;        // a hit within ±25% of a beat counts as on it
     private static final int LOST_AFTER = 8;          // beats with no real hit before we give up
+    private static final float PULL = 0.3f;           // how far one hit moves the grid: steady in busy songs
 
     private final float[] onsets = new float[N];
     private final long[] times = new long[N];
     private int count, next, sinceTempo;
 
-    /** True if the last {@link #onHit} was between beats. */
-    boolean offBeat;
     /** Beat length in ms, 0 while unknown. */
     float periodMs;
     private long nextBeat;            // audio time of the next expected beat, 0 = none yet
@@ -91,25 +91,34 @@ final class BeatTracker {
 
     /**
      * A detected hit at audio time {@code t}. Returns how high it should throw the bar's pulse:
-     * {@code strength} for a hit on the beat, a small bump for one between beats, or -1 if the
-     * beat it landed on was already shown at least this strongly.
+     * {@code strength} for a hit on the beat, or -1 for nothing (between beats, or the beat it
+     * landed on was already shown at least this strongly).
      */
     float onHit(long t, float strength) {
-        offBeat = false;
         if (periodMs <= 0) return strength;                 // no tempo yet: every hit pulses
         float win = WINDOW * periodMs;
-        if (nextBeat == 0 || nextBeat - t <= win) {          // on the coming beat (or first one)
-            return show(t, strength);
+        if (nextBeat == 0) {                                 // first beat: start the grid here
+            lastShown = t;
+            lastStrength = strength;
+            nextBeat = t + (long) periodMs;
+            missed = 0;
+            return strength;
         }
-        if (Math.abs(t - lastShown) <= win) {                // the beat just filled in from the grid
-            nextBeat = t + (long) periodMs;                  // pull the grid onto the real hit
+        if (Math.abs(t - nextBeat) <= win) {                 // a little early for the coming beat
+            nextBeat += (long) (periodMs + PULL * (t - nextBeat));
+            lastShown = t;
+            lastStrength = strength;
+            missed = 0;
+            return strength;
+        }
+        if (Math.abs(t - lastShown) <= win) {                // the beat just shown from the grid
+            nextBeat += (long) (PULL * (t - lastShown));
             missed = 0;
             if (strength <= lastStrength) return -1f;
             lastStrength = strength;
             return strength;
         }
-        offBeat = true;                                      // between beats: a small bump
-        return strength;
+        return -1f;                                          // between beats: ignored
     }
 
     /**
@@ -132,14 +141,6 @@ final class BeatTracker {
             return -1f;
         }
         return typicalStrength;
-    }
-
-    private float show(long t, float strength) {
-        lastShown = t;
-        lastStrength = strength;
-        nextBeat = t + (long) periodMs;
-        missed = 0;
-        return strength;
     }
 
     void reset() {

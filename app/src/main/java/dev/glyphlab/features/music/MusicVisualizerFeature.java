@@ -335,15 +335,13 @@ public class MusicVisualizerFeature extends GlyphFeature {
     }
 
     /**
-     * Queues a pulse for the next frame. {@code strength} 0..1 is how big the hit is among the
+     * Queues a beat for the next frame. {@code strength} 0..1 is how big the hit is among the
      * song's recent ones (negative = nothing to show). Beats land at ~4 lights and up; only about
-     * the top 10% (the song's biggest moments) fill it. Off-beat hits only nudge it.
+     * the top 10% (the song's biggest moments) fill it.
      */
-    private void pulse(float strength, boolean offBeat) {
+    private void pulse(float strength) {
         if (strength < 0f) return;
-        float peak = offBeat ? 0.3f + 0.25f * strength
-                : 0.6f + 0.4f * (float) Math.pow(strength, 2.5);
-        pendingKick = Math.max(pendingKick, peak);
+        pendingKick = Math.max(pendingKick, 0.7f + 0.3f * (float) Math.pow(strength, 2.5));
     }
 
     /** Releases audio results whose light delay has passed into the next frame. */
@@ -357,7 +355,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
             pendingLevel = Math.max(pendingLevel, s.level);
             pendingBeat |= s.beat;
             beats.addOnset(s.onset, s.at);
-            if (s.hit) pulse(beats.onHit(s.at, s.hitStrength), beats.offBeat);
+            if (s.hit) pulse(beats.onHit(s.at, s.hitStrength));
             pendingEnergy = s.energy;
             pendingNow = Math.max(pendingNow, s.energyNow);
             pendingFresh = true;
@@ -374,7 +372,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
             drainQueue();
             // Beats the song plays quietly still get a pulse, on time, from the tempo grid.
             if (previewDone == null) {
-                pulse(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f), false);
+                pulse(beats.tick(SystemClock.uptimeMillis() - integer("delay"), 0.4f));
             }
             draw();
             handler().postDelayed(this, FRAME_MS);
@@ -487,7 +485,7 @@ public class MusicVisualizerFeature extends GlyphFeature {
         long beatPhase = t % 500;
         if (beatPhase < FRAME_MS) {                       // kick on every beat
             pendingBeat = true;
-            pulse(t % 2000 < FRAME_MS ? 1f : 0.55f, false);   // a big one every bar of 4
+            pulse(t % 2000 < FRAME_MS ? 1f : 0.55f);          // a big one every bar of 4
             pending[0] = 1f;
             if (n > 1) pending[1] = 0.8f;
             pendingLevel = 1f;
